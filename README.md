@@ -48,14 +48,13 @@ git push -u origin main
    - *(Optional)* `FTP_SERVER_DIR` = `./public_html/` (or `./domains/yourdomain.com/public_html/` if using an addon domain)
 3. Every push to `main` automatically runs `npm run build` and uploads `dist/` (including `.htaccess` and PWA files) directly to Hostinger!
 
-### Option B — Hostinger GitHub / Web App Integration (Node.js / Vite Preset)
-1. In Hostinger **hPanel → Websites → Add Website → Node.js / Static Web App**, connect your GitHub repository (`main` branch).
-2. Set build settings:
-   - **Framework Preset**: Vite / React
-   - **Install Command**: `npm install`
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-3. Deploy — Hostinger will build and serve your site with SSL enabled.
+### Option B — Hostinger Node.js / GitHub Web App Integration
+1. In Hostinger **hPanel → Websites → Add Website → Node.js Web App**, connect your GitHub repository (`main` branch) or upload the project archive.
+2. Set build & runtime settings:
+   - **Node.js Version**: `20` or `22` (recommended; Node 18 fallback via Bun is also included)
+   - **Build Command**: `npm run build` (or `bun run build`)
+   - **Entry File**: `server.js` (serves `dist/` via Express with PWA & SPA routing)
+3. Deploy — Hostinger will build `dist/` and start `server.js` with SSL enabled.
 
 ### Option C — Manual Upload (`dist/`)
 1. Run `npm run build`.
