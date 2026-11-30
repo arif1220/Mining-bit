@@ -1,0 +1,6 @@
+{
+  "name": "HashCore — Bitcoin Mining Pool",
+  "description": "Institutional Bitcoin SHA-256 mining pool platform with real-time network telemetry, profitability calculator, miner dashboard, and full admin control panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

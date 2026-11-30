@@ -1,0 +1,140 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Binance Exchange Design Tokens */
+    --bn-bg: #0B0E11;
+    --bn-surface: #181A20;
+    --bn-elevated: #1E2329;
+    --bn-border: #2B3139;
+    --bn-gold: #F0B90B;
+    --bn-gold-hover: #FCD535;
+    --bn-text: #EAECEF;
+    --bn-muted: #848E9C;
+    --bn-bull: #0ECB81;
+    --bn-bear: #F6465D;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #0B0E11;
+    color: #EAECEF;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3D Perspective & Binance Depth Utilities */
+.perspective-3d {
+  perspective: 1000px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.bn-3d-card {
+  background: linear-gradient(155deg, rgba(30, 35, 41, 0.96) 0%, rgba(24, 26, 32, 0.98) 100%);
+  border: 1px solid #2B3139;
+  box-shadow:
+    0 14px 32px -12px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+.bn-3d-gold-card {
+  background: linear-gradient(145deg, #241E0D 0%, #181A20 55%, #12151A 100%);
+  border: 1px solid rgba(240, 185, 11, 0.34);
+  box-shadow:
+    0 18px 40px -16px rgba(240, 185, 11, 0.22),
+    0 12px 28px -10px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 0 rgba(252, 213, 53, 0.16);
+}
+
+.bn-3d-btn {
+  box-shadow:
+    0 6px 16px -4px rgba(240, 185, 11, 0.35),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.32);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms ease;
+}
+
+.bn-3d-btn:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 22px -4px rgba(240, 185, 11, 0.45),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.42);
+}
+
+.bn-3d-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+@keyframes bn-float-3d {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes bn-sheen-sweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+.animate-bn-float {
+  animation: bn-float-3d 4.2s ease-in-out infinite;
+}
+
+.bn-sheen-overlay {
+  position: relative;
+  overflow: hidden;
+}
+
+.bn-sheen-overlay::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(240, 185, 11, 0.1) 50%,
+    transparent 100%
+  );
+  animation: bn-sheen-sweep 5.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-bn-float,
+  .bn-sheen-overlay::after {
+    animation: none !important;
+  }
+}
