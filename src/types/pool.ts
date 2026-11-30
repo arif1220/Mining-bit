@@ -68,6 +68,7 @@ export interface UserAccount {
   kycSelfieImage?: string;
   balances: UserBalances;
   savedAddresses: SavedAddresses;
+  isAdmin?: boolean;
   status: 'active' | 'suspended';
   joinedAt: string;
 }
@@ -191,7 +192,9 @@ export interface SiteSettings {
   withdrawFeeUsdt: number;
   adminUsername: string;
   adminPassword: string;
+  adminEmails?: string[];
   useLiveMarketFeed: boolean;
+  tempLinksRevokedBefore?: number;
 }
 
 export interface PoolAppState {

@@ -5,42 +5,86 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script>
       (function () {
-        try {
-          var ownDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
-          var protoDesc =
-            typeof Window !== 'undefined' && Window.prototype
-              ? Object.getOwnPropertyDescriptor(Window.prototype, 'fetch')
-              : null;
-          var targetDesc = ownDesc || protoDesc;
-          if (
-            targetDesc &&
-            typeof targetDesc.get === 'function' &&
-            !targetDesc.set &&
-            (!ownDesc || ownDesc.configurable)
-          ) {
-            var nativeFetch = window.fetch.bind(window);
-            Object.defineProperty(window, 'fetch', {
-              value: nativeFetch,
-              writable: true,
-              configurable: true,
-              enumerable: true,
-            });
-          }
-        } catch (_) {}
+        var isExtensionError = function (msg, filename, stack) {
+          var s = String(stack || '');
+          var f = String(filename || '');
+          var m = String(msg || '');
+          return (
+            f.indexOf('chrome-extension://') === 0 ||
+            f.indexOf('moz-extension://') === 0 ||
+            f.indexOf('safari-extension://') === 0 ||
+            s.indexOf('chrome-extension://') !== -1 ||
+            s.indexOf('moz-extension://') !== -1 ||
+            m.indexOf('Cannot set property fetch of #<Window>') !== -1
+          );
+        };
+
+        var patchFetchTarget = function (target) {
+          if (!target) return;
+          try {
+            var desc = Object.getOwnPropertyDescriptor(target, 'fetch');
+            if (desc && typeof desc.get === 'function' && !desc.set && desc.configurable) {
+              var currentFetch = window.fetch.bind(window);
+              Object.defineProperty(target, 'fetch', {
+                configurable: true,
+                enumerable: true,
+                get: function () {
+                  return currentFetch;
+                },
+                set: function (next) {
+                  if (typeof next === 'function') currentFetch = next;
+                },
+              });
+            }
+          } catch (_) {}
+        };
+
+        patchFetchTarget(typeof Window !== 'undefined' ? Window.prototype : null);
+        patchFetchTarget(window);
 
         window.addEventListener(
           'error',
           function (event) {
-            if (
-              event &&
-              typeof event.filename === 'string' &&
-              event.filename.indexOf('chrome-extension://') === 0
-            ) {
+            if (!event) return;
+            var stack = event.error && event.error.stack;
+            if (isExtensionError(event.message, event.filename, stack)) {
               event.preventDefault();
+              event.stopPropagation();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
             }
           },
           true
         );
+
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            if (!event || !event.reason) return;
+            var msg = event.reason.message || String(event.reason);
+            var stack = event.reason.stack || '';
+            if (isExtensionError(msg, '', stack)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+
+        var prevOnError = window.onerror;
+        window.onerror = function (message, source, lineno, colno, error) {
+          if (isExtensionError(message, source, error && error.stack)) {
+            return true;
+          }
+          if (typeof prevOnError === 'function') {
+            return prevOnError.apply(this, arguments);
+          }
+          return false;
+        };
       })();
     </script>
     <title>Bitcoin Mining Pool — Crypto Hashrate & Trading</title>

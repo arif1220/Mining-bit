@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Bell,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   Download,
@@ -15,6 +16,7 @@ import {
   Gift,
   KeyRound,
   LayoutDashboard,
+  Link2,
   Lock,
   LogOut,
   MessageSquare,
@@ -33,6 +35,7 @@ import {
 } from 'lucide-react';
 import { formatPrice, usePool } from '../context/PoolContext';
 import { DepositRequest, StakingPlan, TradeOrder, UserAccount, UserBalances } from '../types/pool';
+import { buildTempAdminUrl } from '../utils/tempAdmin';
 import { Card3D } from './Card3D';
 
 type AdminSection =
@@ -52,8 +55,10 @@ export const AdminConsole: React.FC = () => {
   const {
     state,
     isAdminAuthed,
+    tempAdminExpiresAt,
     loginAdmin,
     logoutAdmin,
+    revokeTempAdminLinks,
     setActiveTab,
     updateSettings,
     adjustUserBalance,
@@ -104,6 +109,7 @@ export const AdminConsole: React.FC = () => {
     creditScore: number;
     kycStatus: UserAccount['kycStatus'];
     status: UserAccount['status'];
+    isAdmin: boolean;
     referredByCode: string;
     invitationCode: string;
     balances: UserBalances;
@@ -115,6 +121,7 @@ export const AdminConsole: React.FC = () => {
     creditScore: 80,
     kycStatus: 'NONE',
     status: 'active',
+    isAdmin: false,
     referredByCode: '',
     invitationCode: '',
     balances: { USDT: 0, BTC: 0, ETH: 0, BNB: 0, SOL: 0 },
@@ -179,6 +186,8 @@ export const AdminConsole: React.FC = () => {
   // Settings draft
   const [draft, setDraft] = useState(state.settings);
   const [importJson, setImportJson] = useState('');
+  const [tempLinkHours, setTempLinkHours] = useState<'1' | '24' | '168'>('24');
+  const [generatedTempLink, setGeneratedTempLink] = useState('');
 
   if (!isAdminAuthed) {
     return (
@@ -252,11 +261,6 @@ export const AdminConsole: React.FC = () => {
               Unlock Admin Panel
             </button>
           </form>
-
-          <p className="mt-4 rounded-xl border border-[#2B3139] bg-[#0B0E11] px-3 py-2.5 text-xs text-[#848E9C]">
-            Default login: <span className="font-mono text-[#EAECEF]">admin</span> /{' '}
-            <span className="font-mono text-[#EAECEF]">admin123</span>
-          </p>
         </Card3D>
       </div>
     );
@@ -323,6 +327,12 @@ export const AdminConsole: React.FC = () => {
       creditScore: u.creditScore,
       kycStatus: u.kycStatus,
       status: u.status,
+      isAdmin: Boolean(
+        u.isAdmin ||
+          (state.settings.adminEmails || [])
+            .map((e) => e.trim().toLowerCase())
+            .includes(u.email.trim().toLowerCase())
+      ),
       referredByCode: u.referredByCode || '',
       invitationCode: u.invitationCode,
       balances: { ...u.balances },
@@ -397,6 +407,18 @@ export const AdminConsole: React.FC = () => {
             <span className="font-display text-sm sm:text-base font-bold tracking-wide text-[#EAECEF]">
               <span className="text-[#F0B90B]">USA ADMIN</span> · {state.settings.siteTitle}
             </span>
+            {tempAdminExpiresAt && (
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-md border border-[#F0B90B]/40 bg-[#F0B90B]/15 px-2 py-0.5 text-[11px] font-semibold text-[#F0B90B]">
+                <Clock className="h-3 w-3" />
+                Temp Admin · Ends{' '}
+                {new Date(tempAdminExpiresAt).toLocaleString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -658,7 +680,17 @@ export const AdminConsole: React.FC = () => {
                           return (
                             <tr key={u.id} className="hover:bg-white/[0.02]">
                               <td className="px-4 py-3.5">
-                                <p className="font-semibold text-white">{u.name}</p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="font-semibold text-white">{u.name}</p>
+                                  {(u.isAdmin ||
+                                    (state.settings.adminEmails || [])
+                                      .map((e) => e.trim().toLowerCase())
+                                      .includes(u.email.trim().toLowerCase())) && (
+                                    <span className="rounded bg-[#0ECB81]/15 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-[#0ECB81]">
+                                      ADMIN
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-[11px] text-[#848E9C]">{u.email}</p>
                                 <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px]">
                                   <span className="text-zinc-500">UID {u.uid}</span>
@@ -2016,8 +2048,103 @@ export const AdminConsole: React.FC = () => {
                       className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#0B0E11] px-3 py-2 text-xs text-white"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-[#848E9C]">
+                      Admin Button Access Emails (comma-separated — only these emails see ADMIN PANEL)
+                    </label>
+                    <input
+                      type="text"
+                      value={(draft.adminEmails || []).join(', ')}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          adminEmails: e.target.value
+                            .split(',')
+                            .map((s) => s.trim().toLowerCase())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="admin@domain.com, owner@domain.com"
+                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#0B0E11] px-3 py-2 font-mono text-xs text-white"
+                    />
+                  </div>
                 </div>
               </form>
+
+              <div className="rounded-xl border border-[#F0B90B]/35 bg-[#181A20] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Link2 className="h-4 w-4 text-[#F0B90B]" />
+                      <span>Temporary Admin Access Link</span>
+                    </h3>
+                    <p className="text-xs text-[#848E9C] mt-0.5">
+                      Share an expiring link that opens Admin Panel directly without typing credentials.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={tempLinkHours}
+                    onChange={(e) => setTempLinkHours(e.target.value as '1' | '24' | '168')}
+                    className="rounded-lg border border-[#2B3139] bg-[#0B0E11] px-3 py-1.5 text-xs text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
+                  >
+                    <option value="1">Valid 1 Hour</option>
+                    <option value="24">Valid 24 Hours</option>
+                    <option value="168">Valid 7 Days</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hours = Number(tempLinkHours) || 24;
+                      const expMs = Date.now() + hours * 60 * 60 * 1000;
+                      const url = buildTempAdminUrl(
+                        window.location.origin,
+                        expMs,
+                        state.settings.adminPassword
+                      );
+                      setGeneratedTempLink(url);
+                      navigator.clipboard?.writeText(url).catch(() => undefined);
+                      notify(`Temporary Admin link copied (valid ${hours}h)`, 'success');
+                    }}
+                    className="bn-3d-btn inline-flex items-center gap-1.5 rounded-lg bg-[#F0B90B] px-3.5 py-1.5 text-xs font-bold text-[#0B0E11] hover:bg-[#FCD535] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Generate &amp; Copy Temp Link</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revokeTempAdminLinks();
+                      setGeneratedTempLink('');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#F6465D]/45 bg-[#F6465D]/10 px-3 py-1.5 text-xs font-semibold text-[#F6465D] hover:bg-[#F6465D]/20 cursor-pointer"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    <span>Revoke All Temp Links</span>
+                  </button>
+                </div>
+                {generatedTempLink && (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#2B3139] bg-[#0B0E11] p-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={generatedTempLink}
+                      className="w-full bg-transparent font-mono text-[11px] text-[#EAECEF] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(generatedTempLink).catch(() => undefined);
+                        notify('Link copied to clipboard', 'info');
+                      }}
+                      className="shrink-0 rounded-md border border-[#2B3139] px-2.5 py-1 text-[11px] font-semibold text-[#F0B90B] hover:border-[#F0B90B] cursor-pointer"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <div className="rounded-xl border border-[#2B3139] bg-[#181A20] p-5 space-y-3">
                 <h3 className="text-sm font-semibold text-white">
@@ -2407,7 +2534,7 @@ export const AdminConsole: React.FC = () => {
                   className="w-full rounded-lg border border-zinc-700 bg-[#0B0E11] px-3 py-2 font-mono uppercase text-white"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="block text-[#848E9C] mb-1">Own Invitation Code</label>
                 <input
                   type="text"
@@ -2420,6 +2547,22 @@ export const AdminConsole: React.FC = () => {
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-[#0B0E11] px-3 py-2 font-mono uppercase text-white"
                 />
+              </div>
+              <div>
+                <label className="block text-[#F0B90B] mb-1">Admin Panel Access</label>
+                <select
+                  value={editUserDraft.isAdmin ? 'yes' : 'no'}
+                  onChange={(e) =>
+                    setEditUserDraft({
+                      ...editUserDraft,
+                      isAdmin: e.target.value === 'yes',
+                    })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-[#0B0E11] px-3 py-2 text-white"
+                >
+                  <option value="no">No — Standard User</option>
+                  <option value="yes">Yes — Show ADMIN PANEL Button</option>
+                </select>
               </div>
             </div>
 

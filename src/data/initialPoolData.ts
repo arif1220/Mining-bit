@@ -23,7 +23,9 @@ export const INITIAL_POOL_STATE: PoolAppState = {
     withdrawFeeUsdt: 1.5,
     adminUsername: 'admin',
     adminPassword: 'admin123',
+    adminEmails: ['mehararif630@gmail.com', 'arifmahr993@gmail.com'],
     useLiveMarketFeed: true,
+    tempLinksRevokedBefore: 0,
   },
   markets: [
     {
@@ -249,6 +251,7 @@ export const INITIAL_POOL_STATE: PoolAppState = {
         BTC: '',
         ETH_ERC20: '',
       },
+      isAdmin: true,
       status: 'active',
       joinedAt: '2026-09-12',
     },
@@ -279,6 +282,7 @@ export const INITIAL_POOL_STATE: PoolAppState = {
         BTC: 'bc1q9v4k8p3x7m2n6r5w0y8z4c1d7f9g2h6j0l3s5a',
         ETH_ERC20: '',
       },
+      isAdmin: false,
       status: 'active',
       joinedAt: '2026-10-04',
     },
@@ -321,7 +325,7 @@ export const INITIAL_POOL_STATE: PoolAppState = {
       createdAt: '2026-11-30 09:15 UTC',
     },
   ],
-  activeUserId: 'user-1',
+  activeUserId: null,
   deposits: [
     {
       id: 'DEP-1042',

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { INITIAL_POOL_STATE } from '../data/initialPoolData';
+import { verifyTempAdminToken } from '../utils/tempAdmin';
 import {
   AppTab,
   DepositRequest,
@@ -17,8 +18,33 @@ import {
   WithdrawalRequest,
 } from '../types/pool';
 
-const STORAGE_KEY = 'btc_mining_pool_app_v3';
-const ADMIN_AUTH_KEY = 'btc_mining_pool_admin_v3';
+const STORAGE_KEY = 'btc_mining_pool_app_v4';
+const ADMIN_AUTH_KEY = 'btc_mining_pool_admin_v4';
+const ADMIN_TEMP_EXP_KEY = 'btc_mining_pool_temp_admin_exp_v4';
+
+function safeGetSession(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetSession(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
+
+function safeRemoveSession(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 
 interface ToastMessage {
   id: string;
@@ -33,8 +59,11 @@ interface PoolContextValue {
   selectedPairSymbol: string;
   setSelectedPairSymbol: (symbol: string) => void;
   isAdminAuthed: boolean;
+  canAccessAdminButton: boolean;
+  tempAdminExpiresAt: number | null;
   loginAdmin: (username: string, password: string) => boolean;
   logoutAdmin: () => void;
+  revokeTempAdminLinks: () => void;
   toasts: ToastMessage[];
   notify: (text: string, tone?: 'success' | 'error' | 'info') => void;
   dismissToast: (id: string) => void;
@@ -104,7 +133,7 @@ interface PoolContextValue {
   adjustUserBalance: (userId: string, asset: keyof UserBalances, delta: number) => void;
   updateUserMeta: (
     userId: string,
-    patch: Partial<Pick<UserAccount, 'level' | 'creditScore' | 'kycStatus' | 'status'>>
+    patch: Partial<Pick<UserAccount, 'level' | 'creditScore' | 'kycStatus' | 'status' | 'isAdmin'>>
   ) => void;
   updateUserFull: (
     userId: string,
@@ -116,6 +145,7 @@ interface PoolContextValue {
       creditScore: number;
       kycStatus: UserAccount['kycStatus'];
       status: UserAccount['status'];
+      isAdmin?: boolean;
       referredByCode: string;
       invitationCode: string;
       balances: UserBalances;
@@ -221,15 +251,40 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return 'home';
   });
   const [selectedPairSymbol, setSelectedPairSymbol] = useState<string>('BTC/USDT');
-  const [isAdminAuthed, setIsAdminAuthed] = useState<boolean>(
-    () => sessionStorage.getItem(ADMIN_AUTH_KEY) === 'true'
-  );
+  const [tempAdminExpiresAt, setTempAdminExpiresAt] = useState<number | null>(() => {
+    const raw = safeGetSession(ADMIN_TEMP_EXP_KEY);
+    if (!raw) return null;
+    const exp = Number(raw);
+    if (Number.isFinite(exp) && exp > Date.now()) return exp;
+    safeRemoveSession(ADMIN_TEMP_EXP_KEY);
+    return null;
+  });
+  const [isAdminAuthed, setIsAdminAuthed] = useState<boolean>(() => {
+    const tempExpRaw = safeGetSession(ADMIN_TEMP_EXP_KEY);
+    if (tempExpRaw) {
+      const exp = Number(tempExpRaw);
+      if (Number.isFinite(exp) && exp > Date.now()) return true;
+      safeRemoveSession(ADMIN_TEMP_EXP_KEY);
+      safeRemoveSession(ADMIN_AUTH_KEY);
+      return false;
+    }
+    return safeGetSession(ADMIN_AUTH_KEY) === 'true';
+  });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const activeUser =
     state.activeUserId
       ? state.users.find((u) => u.id === state.activeUserId) || null
       : null;
+
+  const canAccessAdminButton = Boolean(
+    isAdminAuthed ||
+      (activeUser &&
+        (activeUser.isAdmin === true ||
+          (state.settings.adminEmails || [])
+            .map((e) => e.trim().toLowerCase())
+            .includes(activeUser.email.trim().toLowerCase())))
+  );
 
   const notify = (text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -271,6 +326,55 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // Validate expiring temporary admin access links (?temp_key=...&exp=...)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tempKey = params.get('temp_key');
+    const expParam = params.get('exp');
+    if (!tempKey && !expParam) return;
+
+    const expMs = Number(expParam);
+    const ok = verifyTempAdminToken(
+      tempKey,
+      expMs,
+      state.settings.adminPassword,
+      state.settings.tempLinksRevokedBefore || 0
+    );
+
+    if (ok) {
+      setIsAdminAuthed(true);
+      setTempAdminExpiresAt(expMs);
+      safeSetSession(ADMIN_AUTH_KEY, 'true');
+      safeSetSession(ADMIN_TEMP_EXP_KEY, String(expMs));
+      setActiveTabState('admin');
+      window.history.replaceState({}, '', '/admin');
+      notify('Temporary Admin session unlocked', 'success');
+    } else {
+      window.history.replaceState({}, '', window.location.pathname || '/admin');
+      notify('Temporary Admin link is expired or revoked', 'error');
+    }
+    // Run once on initial page load with URL params
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-expire temporary admin session when timer hits expiry or links are revoked
+  useEffect(() => {
+    if (!tempAdminExpiresAt) return;
+    const checkExpiry = () => {
+      const revokedBefore = state.settings.tempLinksRevokedBefore || 0;
+      if (Date.now() >= tempAdminExpiresAt || tempAdminExpiresAt <= revokedBefore) {
+        setIsAdminAuthed(false);
+        setTempAdminExpiresAt(null);
+        safeRemoveSession(ADMIN_AUTH_KEY);
+        safeRemoveSession(ADMIN_TEMP_EXP_KEY);
+        notify('Temporary Admin session expired', 'info');
+      }
+    };
+    checkExpiry();
+    const timer = setInterval(checkExpiry, 15000);
+    return () => clearInterval(timer);
+  }, [tempAdminExpiresAt, state.settings.tempLinksRevokedBefore]);
 
   useEffect(() => {
     try {
@@ -360,7 +464,9 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       password === state.settings.adminPassword
     ) {
       setIsAdminAuthed(true);
-      sessionStorage.setItem(ADMIN_AUTH_KEY, 'true');
+      setTempAdminExpiresAt(null);
+      safeSetSession(ADMIN_AUTH_KEY, 'true');
+      safeRemoveSession(ADMIN_TEMP_EXP_KEY);
       notify('Signed in to Admin Panel', 'success');
       return true;
     }
@@ -370,8 +476,28 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logoutAdmin = () => {
     setIsAdminAuthed(false);
-    sessionStorage.removeItem(ADMIN_AUTH_KEY);
+    setTempAdminExpiresAt(null);
+    safeRemoveSession(ADMIN_AUTH_KEY);
+    safeRemoveSession(ADMIN_TEMP_EXP_KEY);
     notify('Signed out of Admin Panel', 'info');
+  };
+
+  const revokeTempAdminLinks = () => {
+    const now = Date.now();
+    setState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        tempLinksRevokedBefore: now,
+      },
+    }));
+    if (tempAdminExpiresAt) {
+      setIsAdminAuthed(false);
+      setTempAdminExpiresAt(null);
+      safeRemoveSession(ADMIN_AUTH_KEY);
+      safeRemoveSession(ADMIN_TEMP_EXP_KEY);
+    }
+    notify('All temporary admin links revoked', 'info');
   };
 
   const signInUser = (email: string, password: string): { ok: boolean; error?: string } => {
@@ -403,18 +529,23 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const cleanRef = (referralCode || '').trim().toUpperCase();
+    const allowBypass = Boolean(bypassReferralCheck && isAdminAuthed);
     let matchedRef: ReferralCode | undefined;
-    if (!bypassReferralCheck) {
+    if (!allowBypass) {
       if (!cleanRef) {
-        return { ok: false, error: 'Please enter a valid Admin-generated Referral Code.' };
+        return { ok: false, error: 'Referral Code is required to sign up. Ask Admin for an invite code.' };
       }
       matchedRef = state.referralCodes.find(
         (r) => r.active && r.code.toUpperCase() === cleanRef
       );
       if (!matchedRef) {
-        return { ok: false, error: 'Invalid or disabled Referral Code. Contact Admin.' };
+        return { ok: false, error: 'Invalid or disabled Referral Code. Sign up requires a valid Admin code.' };
       }
     }
+
+    const isEmailAdmin = (state.settings.adminEmails || [])
+      .map((e) => e.trim().toLowerCase())
+      .includes(cleanEmail);
 
     const bonusBtc = state.settings.signUpBonusEnabled ? state.settings.signUpBonusBtc || 0 : 0;
     const bonusUsdt = state.settings.signUpBonusEnabled ? state.settings.signUpBonusUsdt || 0 : 0;
@@ -439,6 +570,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
         SOL: 0,
       },
       savedAddresses: { USDT_TRC20: '', BTC: '', ETH_ERC20: '' },
+      isAdmin: isEmailAdmin,
       status: 'active',
       joinedAt: new Date().toISOString().slice(0, 10),
     };
@@ -451,7 +583,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
             r.id === matchedRef!.id ? { ...r, usedCount: r.usedCount + 1 } : r
           )
         : prev.referralCodes,
-      activeUserId: bypassReferralCheck ? prev.activeUserId : newUser.id,
+      activeUserId: allowBypass ? prev.activeUserId : newUser.id,
     }));
 
     const bonusSummary = state.settings.signUpBonusEnabled
@@ -926,6 +1058,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
               creditScore: Math.max(0, Math.min(100, Math.floor(patch.creditScore))),
               kycStatus: patch.kycStatus,
               status: patch.status,
+              isAdmin: typeof patch.isAdmin === 'boolean' ? patch.isAdmin : u.isAdmin,
               referredByCode: patch.referredByCode.trim(),
               invitationCode: patch.invitationCode.trim().toUpperCase() || u.invitationCode,
               balances: {
@@ -1218,8 +1351,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
         selectedPairSymbol,
         setSelectedPairSymbol,
         isAdminAuthed,
+        canAccessAdminButton,
+        tempAdminExpiresAt,
         loginAdmin,
         logoutAdmin,
+        revokeTempAdminLinks,
         toasts,
         notify,
         dismissToast,

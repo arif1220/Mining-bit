@@ -51,6 +51,7 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
   const {
     state,
     activeUser,
+    canAccessAdminButton,
     setActiveTab,
     signInUser,
     registerUser,
@@ -69,9 +70,10 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
   // Auth form when signed out
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authName, setAuthName] = useState('');
-  const [authEmail, setAuthEmail] = useState('mehararif630@gmail.com');
-  const [authPassword, setAuthPassword] = useState('password123');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
   const [authReferralCode, setAuthReferralCode] = useState('');
+  const [authError, setAuthError] = useState('');
 
   // KYC form
   const [kycName, setKycName] = useState(activeUser?.kycFullName || '');
@@ -154,6 +156,8 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
                     setAuthMode('register');
                     setAuthEmail('');
                     setAuthPassword('');
+                    setAuthReferralCode('');
+                    setAuthError('');
                   }}
                   className="bn-3d-btn shrink-0 rounded-lg bg-[#F0B90B] px-3 py-1.5 text-xs font-bold text-[#0B0E11] hover:bg-[#FCD535] cursor-pointer"
                 >
@@ -168,7 +172,10 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
           <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#0B0E11] p-1 border border-[#2B3139]">
             <button
               type="button"
-              onClick={() => setAuthMode('login')}
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError('');
+              }}
               className={`rounded-md py-2 text-xs font-bold transition-colors cursor-pointer ${
                 authMode === 'login'
                   ? 'bg-[#F0B90B] text-[#0B0E11]'
@@ -179,7 +186,10 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
             </button>
             <button
               type="button"
-              onClick={() => setAuthMode('register')}
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError('');
+              }}
               className={`rounded-md py-2 text-xs font-bold transition-colors cursor-pointer ${
                 authMode === 'register'
                   ? 'bg-[#F0B90B] text-[#0B0E11]'
@@ -193,9 +203,13 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setAuthError('');
               if (authMode === 'login') {
                 const res = signInUser(authEmail, authPassword);
-                if (!res.ok && res.error) notify(res.error, 'error');
+                if (!res.ok && res.error) {
+                  setAuthError(res.error);
+                  notify(res.error, 'error');
+                }
               } else {
                 const res = registerUser(
                   authName,
@@ -203,7 +217,10 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
                   authPassword,
                   authReferralCode
                 );
-                if (!res.ok && res.error) notify(res.error, 'error');
+                if (!res.ok && res.error) {
+                  setAuthError(res.error);
+                  notify(res.error, 'error');
+                }
               }
             }}
             className="space-y-3"
@@ -255,16 +272,29 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
             {authMode === 'register' && (
               <div>
                 <label className="block text-[11px] font-medium text-[#F0B90B] mb-1">
-                  Referral Code (Admin Generated)
+                  Referral Code (Required · Admin Generated)
                 </label>
                 <input
                   type="text"
                   required
+                  minLength={3}
                   value={authReferralCode}
-                  onChange={(e) => setAuthReferralCode(e.target.value.toUpperCase())}
-                  placeholder="Enter referral code (e.g. USA-BTC-2026)"
+                  onChange={(e) => {
+                    setAuthReferralCode(e.target.value.toUpperCase());
+                    if (authError) setAuthError('');
+                  }}
+                  placeholder="Enter admin referral code"
                   className="w-full rounded-xl border border-[#F0B90B]/40 bg-[#0B0E11] px-3 py-2.5 font-mono text-sm uppercase text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
                 />
+                <p className="mt-1 text-[10px] text-[#848E9C]">
+                  Registration is invite-only and cannot be completed without a valid referral code.
+                </p>
+              </div>
+            )}
+
+            {authError && (
+              <div className="rounded-xl border border-[#F6465D]/45 bg-[#F6465D]/10 px-3 py-2 text-xs font-medium text-[#F6465D]">
+                {authError}
               </div>
             )}
 
@@ -284,27 +314,7 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
             </button>
           </form>
 
-          <p className="text-[11px] text-[#848E9C]">
-            Demo account:{' '}
-            <span className="font-mono text-[#EAECEF]">mehararif630@gmail.com</span> /{' '}
-            <span className="font-mono text-[#EAECEF]">password123</span>
-          </p>
-
           <PWAInstallButton variant="card" />
-
-          <motion.button
-            type="button"
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.99 }}
-            onClick={() => setActiveTab('admin')}
-            className="bn-3d-gold-card flex w-full items-center justify-between rounded-xl px-4 py-3 text-xs font-bold text-[#EAECEF] hover:border-[#F0B90B] cursor-pointer"
-          >
-            <span className="flex items-center gap-2.5">
-              <Shield className="h-4 w-4 text-[#F0B90B]" />
-              <span>ADMIN PANEL</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#F0B90B]" />
-          </motion.button>
         </Card3D>
       </div>
     );
@@ -455,20 +465,22 @@ export const AccountView: React.FC<AccountViewProps> = ({ initialModal = null })
         </div>
       </Card3D>
 
-      {/* Binance Gold ADMIN PANEL 3D button */}
-      <motion.button
-        type="button"
-        whileHover={{ y: -2, scale: 1.01 }}
-        whileTap={{ scale: 0.99 }}
-        onClick={() => setActiveTab('admin')}
-        className="bn-3d-gold-card flex w-full items-center justify-between rounded-xl px-4 py-3.5 text-left transition-colors hover:border-[#F0B90B] cursor-pointer"
-      >
-        <span className="flex items-center gap-3 text-xs font-bold tracking-wide text-[#EAECEF]">
-          <Shield className="h-4 w-4 text-[#F0B90B]" />
-          <span>ADMIN PANEL</span>
-        </span>
-        <ChevronRight className="h-4 w-4 text-[#F0B90B]" />
-      </motion.button>
+      {/* Binance Gold ADMIN PANEL 3D button — ONLY visible to authorized Admin emails */}
+      {canAccessAdminButton && (
+        <motion.button
+          type="button"
+          whileHover={{ y: -2, scale: 1.01 }}
+          whileTap={{ scale: 0.99 }}
+          onClick={() => setActiveTab('admin')}
+          className="bn-3d-gold-card flex w-full items-center justify-between rounded-xl px-4 py-3.5 text-left transition-colors hover:border-[#F0B90B] cursor-pointer"
+        >
+          <span className="flex items-center gap-3 text-xs font-bold tracking-wide text-[#EAECEF]">
+            <Shield className="h-4 w-4 text-[#F0B90B]" />
+            <span>ADMIN PANEL</span>
+          </span>
+          <ChevronRight className="h-4 w-4 text-[#F0B90B]" />
+        </motion.button>
+      )}
 
       {/* Install App for Mobile & PC (Features Generated 3D App Icon) */}
       <PWAInstallButton variant="card" />
