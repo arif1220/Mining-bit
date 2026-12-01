@@ -32,6 +32,7 @@ export interface StakingPlan {
   hashrateEquivalent: string;
   featured: boolean;
   active: boolean;
+  updatedAt?: number;
 }
 
 export interface UserBalances {
@@ -71,6 +72,7 @@ export interface UserAccount {
   isAdmin?: boolean;
   status: 'active' | 'suspended';
   joinedAt: string;
+  updatedAt?: number;
 }
 
 export interface ReferralCode {
@@ -80,6 +82,7 @@ export interface ReferralCode {
   createdAt: string;
   usedCount: number;
   active: boolean;
+  updatedAt?: number;
 }
 
 export interface SupportTicket {
@@ -91,6 +94,7 @@ export interface SupportTicket {
   adminReply?: string;
   status: 'open' | 'replied' | 'closed';
   createdAt: string;
+  updatedAt?: number;
 }
 
 export interface DepositRequest {
@@ -105,6 +109,7 @@ export interface DepositRequest {
   cashbackUsdt?: number;
   createdAt: string;
   status: 'pending' | 'approved' | 'rejected';
+  updatedAt?: number;
 }
 
 export interface WithdrawalRequest {
@@ -119,6 +124,7 @@ export interface WithdrawalRequest {
   createdAt: string;
   txid: string;
   status: 'pending' | 'paid' | 'rejected';
+  updatedAt?: number;
 }
 
 export interface StakingPosition {
@@ -133,6 +139,7 @@ export interface StakingPosition {
   durationDays: number;
   startedAt: string;
   status: 'active' | 'completed';
+  updatedAt?: number;
 }
 
 export interface TradeOrder {
@@ -149,6 +156,7 @@ export interface TradeOrder {
   profitUsdt?: number;
   createdAt: string;
   status: 'open' | 'filled' | 'won' | 'lost';
+  updatedAt?: number;
 }
 
 export interface MinerRig {
@@ -159,6 +167,7 @@ export interface MinerRig {
   hashrateTh: number;
   dailyBtc: number;
   status: 'online' | 'offline';
+  updatedAt?: number;
 }
 
 export interface NotificationItem {
@@ -168,6 +177,7 @@ export interface NotificationItem {
   targetUserId?: string;
   createdAt: string;
   read: boolean;
+  updatedAt?: number;
 }
 
 export interface SiteSettings {
@@ -199,6 +209,7 @@ export interface SiteSettings {
 
 export interface PoolAppState {
   settings: SiteSettings;
+  settingsUpdatedAt?: number;
   markets: MarketPair[];
   plans: StakingPlan[];
   users: UserAccount[];

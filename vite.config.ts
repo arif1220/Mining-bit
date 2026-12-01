@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {mergeSharedState, readSharedState} from './sharedStateStore.mjs';
 
 export default defineConfig(() => {
   return {
@@ -90,6 +91,44 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'shared-pool-state-dev-api',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use('/api/pool-state', (req, res, next) => {
+            if (req.method === 'GET') {
+              res.setHeader('Content-Type', 'application/json');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(JSON.stringify({ok: true, data: readSharedState()}));
+              return;
+            }
+            if (req.method === 'POST') {
+              const chunks: Buffer[] = [];
+              let totalBytes = 0;
+              req.on('data', (chunk: Buffer) => {
+                totalBytes += chunk.length;
+                if (totalBytes <= 12 * 1024 * 1024) {
+                  chunks.push(chunk);
+                }
+              });
+              req.on('end', () => {
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'no-store');
+                try {
+                  const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+                  const nextState = mergeSharedState(body);
+                  res.end(JSON.stringify({ok: true, data: nextState}));
+                } catch {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ok: false, error: 'Invalid sync payload'}));
+                }
+              });
+              return;
+            }
+            next();
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

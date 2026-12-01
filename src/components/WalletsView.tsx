@@ -458,6 +458,31 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ initialAction = null }
                   }}
                   className="mt-4 space-y-4"
                 >
+                  {activeUser.kycStatus !== 'VERIFIED' && (
+                    <div className="rounded-xl border border-[#F6465D]/45 bg-[#F6465D]/10 p-3 text-xs space-y-2">
+                      <p className="font-bold text-[#F6465D]">
+                        {activeUser.kycStatus === 'PENDING'
+                          ? 'KYC Verification Pending'
+                          : 'KYC Verification Required'}
+                      </p>
+                      <p className="text-[#EAECEF]/85">
+                        {activeUser.kycStatus === 'PENDING'
+                          ? 'Your ID verification is awaiting Admin approval. Withdrawals unlock once verified.'
+                          : 'Withdrawals are disabled until your Identity (KYC) is verified.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModal(null);
+                          setActiveTab('account');
+                        }}
+                        className="rounded-lg bg-[#F0B90B] px-3 py-1.5 text-[11px] font-bold text-[#0B0E11] hover:bg-[#FCD535] cursor-pointer"
+                      >
+                        Go to KYC Verification
+                      </button>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-3 gap-2">
                     {(['USDT', 'BTC', 'ETH'] as const).map((a) => (
                       <button
@@ -491,25 +516,30 @@ export const WalletsView: React.FC<WalletsViewProps> = ({ initialAction = null }
                   <input
                     type="text"
                     required
+                    disabled={activeUser.kycStatus !== 'VERIFIED'}
                     value={wdAddress}
                     onChange={(e) => setWdAddress(e.target.value)}
                     placeholder={`Destination ${selectedAsset} address`}
-                    className="w-full rounded-xl border border-[#2B3139] bg-[#0B0E11] px-3 py-2.5 font-mono text-xs text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
+                    className="w-full rounded-xl border border-[#2B3139] bg-[#0B0E11] px-3 py-2.5 font-mono text-xs text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none disabled:opacity-50"
                   />
                   <input
                     type="number"
                     step="any"
                     required
+                    disabled={activeUser.kycStatus !== 'VERIFIED'}
                     value={wdAmount}
                     onChange={(e) => setWdAmount(e.target.value)}
                     placeholder={`Amount (${selectedAsset})`}
-                    className="w-full rounded-xl border border-[#2B3139] bg-[#0B0E11] px-3 py-2.5 font-mono text-sm text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
+                    className="w-full rounded-xl border border-[#2B3139] bg-[#0B0E11] px-3 py-2.5 font-mono text-sm text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none disabled:opacity-50"
                   />
                   <button
                     type="submit"
-                    className="bn-3d-btn w-full rounded-xl bg-[#F0B90B] py-3 text-sm font-bold text-[#0B0E11] cursor-pointer"
+                    disabled={activeUser.kycStatus !== 'VERIFIED'}
+                    className="bn-3d-btn w-full rounded-xl bg-[#F0B90B] py-3 text-sm font-bold text-[#0B0E11] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    Confirm Withdrawal
+                    {activeUser.kycStatus === 'VERIFIED'
+                      ? 'Confirm Withdrawal'
+                      : 'Verify KYC to Withdraw'}
                   </button>
                 </form>
               )}

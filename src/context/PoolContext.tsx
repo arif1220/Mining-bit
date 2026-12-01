@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { INITIAL_POOL_STATE } from '../data/initialPoolData';
 import { verifyTempAdminToken } from '../utils/tempAdmin';
 import {
@@ -18,9 +18,10 @@ import {
   WithdrawalRequest,
 } from '../types/pool';
 
-const STORAGE_KEY = 'btc_mining_pool_app_v4';
-const ADMIN_AUTH_KEY = 'btc_mining_pool_admin_v4';
-const ADMIN_TEMP_EXP_KEY = 'btc_mining_pool_temp_admin_exp_v4';
+const STORAGE_KEY = 'btc_mining_pool_app_v5';
+const ACTIVE_UID_KEY = 'btc_mining_pool_active_uid_v5';
+const ADMIN_AUTH_KEY = 'btc_mining_pool_admin_v5';
+const ADMIN_TEMP_EXP_KEY = 'btc_mining_pool_temp_admin_exp_v5';
 
 function safeGetSession(key: string): string | null {
   try {
@@ -175,39 +176,59 @@ interface PoolContextValue {
 
 const PoolContext = createContext<PoolContextValue | null>(null);
 
+function readActiveUid(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_UID_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveUid(uid: string | null): void {
+  try {
+    if (uid) localStorage.setItem(ACTIVE_UID_KEY, uid);
+    else localStorage.removeItem(ACTIVE_UID_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 function loadState(): PoolAppState {
+  const localUid = readActiveUid();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PoolAppState>;
       if (parsed && parsed.settings && Array.isArray(parsed.markets)) {
+        const users = (parsed.users || INITIAL_POOL_STATE.users).map((u) => ({
+          ...u,
+          level: typeof u.level === 'number' ? Math.max(0, u.level) : 0,
+          country: 'United States' as const,
+        }));
+        const validActiveUid =
+          localUid && users.some((u) => u.id === localUid) ? localUid : null;
         return {
           ...INITIAL_POOL_STATE,
           ...parsed,
+          activeUserId: validActiveUid,
           settings: {
             ...INITIAL_POOL_STATE.settings,
             ...parsed.settings,
             language: 'English',
             country: 'United States (USA)',
           },
-          users: (parsed.users || INITIAL_POOL_STATE.users).map((u) => ({
-            ...u,
-            level: typeof u.level === 'number' ? Math.max(0, u.level) : 0,
-            country: 'United States',
-          })),
+          users,
           referralCodes: Array.isArray(parsed.referralCodes)
             ? parsed.referralCodes
             : INITIAL_POOL_STATE.referralCodes,
-          tickets: Array.isArray(parsed.tickets)
-            ? parsed.tickets
-            : INITIAL_POOL_STATE.tickets,
+          tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
         };
       }
     }
   } catch {
     // fallback
   }
-  return INITIAL_POOL_STATE;
+  return { ...INITIAL_POOL_STATE, activeUserId: null };
 }
 
 function nowUtc(): string {
@@ -376,9 +397,159 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => clearInterval(timer);
   }, [tempAdminExpiresAt, state.settings.tempLinksRevokedBefore]);
 
+  const pendingSyncRef = useRef<number>(0);
+  const serverAvailableRef = useRef<boolean | null>(null);
+
+  const applyServerSnapshot = (serverData: Partial<PoolAppState>) => {
+    if (!serverData || !serverData.settings || !Array.isArray(serverData.users)) return;
+    setState((prev) => {
+      const localUid = readActiveUid() ?? prev.activeUserId;
+      const validUid =
+        localUid && serverData.users!.some((u) => u.id === localUid) ? localUid : null;
+      return {
+        ...prev,
+        settingsUpdatedAt: serverData.settingsUpdatedAt ?? prev.settingsUpdatedAt,
+        settings: {
+          ...INITIAL_POOL_STATE.settings,
+          ...serverData.settings,
+          language: 'English',
+          country: 'United States (USA)',
+        },
+        plans: Array.isArray(serverData.plans) ? serverData.plans : prev.plans,
+        users: serverData.users!.map((u) => ({
+          ...u,
+          level: typeof u.level === 'number' ? Math.max(0, u.level) : 0,
+          country: 'United States',
+        })),
+        referralCodes: Array.isArray(serverData.referralCodes)
+          ? serverData.referralCodes
+          : prev.referralCodes,
+        tickets: Array.isArray(serverData.tickets) ? serverData.tickets : prev.tickets,
+        deposits: Array.isArray(serverData.deposits) ? serverData.deposits : prev.deposits,
+        withdrawals: Array.isArray(serverData.withdrawals)
+          ? serverData.withdrawals
+          : prev.withdrawals,
+        positions: Array.isArray(serverData.positions)
+          ? serverData.positions
+          : prev.positions,
+        trades: Array.isArray(serverData.trades) ? serverData.trades : prev.trades,
+        rigs: Array.isArray(serverData.rigs) ? serverData.rigs : prev.rigs,
+        notifications: Array.isArray(serverData.notifications)
+          ? serverData.notifications
+          : prev.notifications,
+        activeUserId: validUid,
+      };
+    });
+  };
+
+  const pullSharedState = async () => {
+    if (pendingSyncRef.current > 0) return;
+    if (serverAvailableRef.current === false) return;
+    try {
+      const res = await fetch('/api/pool-state', { cache: 'no-store' });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        serverAvailableRef.current = false;
+        return;
+      }
+      const json = (await res.json()) as { ok?: boolean; data?: Partial<PoolAppState> };
+      serverAvailableRef.current = true;
+      if (pendingSyncRef.current === 0 && json?.ok && json.data) {
+        applyServerSnapshot(json.data);
+      }
+    } catch {
+      // ignore offline/static mode
+    }
+  };
+
+  const pushSharedState = async (
+    nextState: PoolAppState,
+    opts?: {
+      deletedUserIds?: string[];
+      deletedReferralIds?: string[];
+      deletedPlanIds?: string[];
+      replaceAll?: boolean;
+    }
+  ) => {
+    if (serverAvailableRef.current === false) return;
+    pendingSyncRef.current += 1;
+    try {
+      const { markets: _m, activeUserId: _u, ...sharedPayload } = nextState;
+      void _m;
+      void _u;
+      const res = await fetch('/api/pool-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data: sharedPayload,
+          deletedUserIds: opts?.deletedUserIds || [],
+          deletedReferralIds: opts?.deletedReferralIds || [],
+          deletedPlanIds: opts?.deletedPlanIds || [],
+          replaceAll: Boolean(opts?.replaceAll),
+        }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = (await res.json()) as { ok?: boolean; data?: Partial<PoolAppState> };
+        serverAvailableRef.current = true;
+        if (pendingSyncRef.current <= 1 && json?.ok && json.data) {
+          applyServerSnapshot(json.data);
+        }
+      }
+    } catch {
+      // ignore offline/static fallback
+    } finally {
+      pendingSyncRef.current = Math.max(0, pendingSyncRef.current - 1);
+    }
+  };
+
+  const commitSharedChange = (
+    updater: (prev: PoolAppState) => PoolAppState,
+    opts?: {
+      deletedUserIds?: string[];
+      deletedReferralIds?: string[];
+      deletedPlanIds?: string[];
+      replaceAll?: boolean;
+    }
+  ) => {
+    setState((prev) => {
+      const next = updater(prev);
+      void pushSharedState(next, opts);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    void pullSharedState();
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void pullSharedState();
+      }
+    }, 3500);
+    const onFocus = () => void pullSharedState();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY && e.newValue) {
+        setState((prev) => {
+          const reloaded = loadState();
+          return { ...reloaded, markets: prev.markets };
+        });
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const { activeUserId: uid, ...rest } = state;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...rest, activeUserId: null }));
+      writeActiveUid(uid);
     } catch {
       // ignore
     }
@@ -484,8 +655,9 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const revokeTempAdminLinks = () => {
     const now = Date.now();
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
+      settingsUpdatedAt: now,
       settings: {
         ...prev.settings,
         tempLinksRevokedBefore: now,
@@ -507,7 +679,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!found) return { ok: false, error: 'No account found for that email.' };
     if (found.password !== password) return { ok: false, error: 'Incorrect password.' };
     if (found.status === 'suspended') return { ok: false, error: 'Account is suspended.' };
-    setState((prev) => ({ ...prev, activeUserId: found.id }));
+    const signInNow = () => {
+      writeActiveUid(found.id);
+      setState((prev) => ({ ...prev, activeUserId: found.id }));
+    };
+    signInNow();
     notify(`Welcome back, ${found.name || found.email}`, 'success');
     return { ok: true };
   };
@@ -549,9 +725,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const bonusBtc = state.settings.signUpBonusEnabled ? state.settings.signUpBonusBtc || 0 : 0;
     const bonusUsdt = state.settings.signUpBonusEnabled ? state.settings.signUpBonusUsdt || 0 : 0;
+    const nowTs = Date.now();
 
     const newUser: UserAccount = {
-      id: `user-${Date.now()}`,
+      id: `user-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
       uid: String(Math.floor(800000 + Math.random() * 99999)),
       name: name.trim() || cleanEmail.split('@')[0],
       email: cleanEmail,
@@ -573,14 +750,21 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isAdmin: isEmailAdmin,
       status: 'active',
       joinedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTs,
     };
 
-    setState((prev) => ({
+    if (!allowBypass) {
+      writeActiveUid(newUser.id);
+    }
+
+    commitSharedChange((prev) => ({
       ...prev,
       users: [newUser, ...prev.users],
       referralCodes: matchedRef
         ? prev.referralCodes.map((r) =>
-            r.id === matchedRef!.id ? { ...r, usedCount: r.usedCount + 1 } : r
+            r.id === matchedRef!.id
+              ? { ...r, usedCount: r.usedCount + 1, updatedAt: nowTs }
+              : r
           )
         : prev.referralCodes,
       activeUserId: allowBypass ? prev.activeUserId : newUser.id,
@@ -594,11 +778,13 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOutUser = () => {
+    writeActiveUid(null);
     setState((prev) => ({ ...prev, activeUserId: null }));
     notify('Signed out', 'info');
   };
 
   const setActiveUserId = (userId: string) => {
+    writeActiveUid(userId);
     setState((prev) => ({ ...prev, activeUserId: userId }));
   };
 
@@ -611,7 +797,8 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     selfieImage: string
   ) => {
     if (!activeUser) return;
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === activeUser.id
@@ -624,6 +811,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
               kycFrontImage: frontImage,
               kycBackImage: backImage,
               kycSelfieImage: selfieImage,
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -633,10 +821,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const saveWithdrawalAddresses = (addresses: SavedAddresses) => {
     if (!activeUser) return;
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === activeUser.id ? { ...u, savedAddresses: addresses } : u
+        u.id === activeUser.id ? { ...u, savedAddresses: addresses, updatedAt: nowTs } : u
       ),
     }));
     notify('Withdrawal addresses saved', 'success');
@@ -653,10 +842,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (newPwd.length < 6) {
       return { ok: false, error: 'New password must be at least 6 characters.' };
     }
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === activeUser.id ? { ...u, password: newPwd } : u
+        u.id === activeUser.id ? { ...u, password: newPwd, updatedAt: nowTs } : u
       ),
     }));
     notify('Account password updated', 'success');
@@ -680,6 +870,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!subject.trim() || !message.trim()) {
       return { ok: false, error: 'Enter both subject and message.' };
     }
+    const nowTs = Date.now();
     const ticket: SupportTicket = {
       id: `TKT-${Math.floor(100 + Math.random() * 900)}`,
       userId: activeUser.id,
@@ -688,8 +879,9 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       message: message.trim(),
       status: 'open',
       createdAt: nowUtc(),
+      updatedAt: nowTs,
     };
-    setState((prev) => ({ ...prev, tickets: [ticket, ...prev.tickets] }));
+    commitSharedChange((prev) => ({ ...prev, tickets: [ticket, ...prev.tickets] }));
     notify(`Support ticket ${ticket.id} submitted`, 'success');
     return { ok: true };
   };
@@ -701,19 +893,23 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     const ticket = state.tickets.find((t) => t.id === ticketId);
     if (!ticket) return;
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       tickets: prev.tickets.map((t) =>
-        t.id === ticketId ? { ...t, adminReply: adminReply.trim(), status } : t
+        t.id === ticketId
+          ? { ...t, adminReply: adminReply.trim(), status, updatedAt: nowTs }
+          : t
       ),
       notifications: [
         {
-          id: `noti-${Date.now()}`,
+          id: `noti-${nowTs}`,
           title: `Support Ticket ${ticketId} Updated`,
           body: adminReply.trim() || `Your ticket status is now ${status}.`,
           targetUserId: ticket.userId,
           createdAt: nowUtc(),
           read: false,
+          updatedAt: nowTs,
         },
         ...prev.notifications,
       ],
@@ -737,6 +933,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const nowTs = Date.now();
     const dep: DepositRequest = {
       id: `DEP-${Math.floor(1000 + Math.random() * 9000)}`,
       userId: activeUser.id,
@@ -748,9 +945,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       screenshotUrl,
       createdAt: nowUtc(),
       status: 'pending',
+      updatedAt: nowTs,
     };
 
-    setState((prev) => ({ ...prev, deposits: [dep, ...prev.deposits] }));
+    commitSharedChange((prev) => ({ ...prev, deposits: [dep, ...prev.deposits] }));
     notify(`Deposit ${dep.id} submitted for approval`, 'success');
     return { ok: true };
   };
@@ -763,6 +961,15 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ): { ok: boolean; error?: string } => {
     if (!activeUser) return { ok: false, error: 'Please sign in first.' };
     if (activeUser.status === 'suspended') return { ok: false, error: 'Account is suspended.' };
+    if (activeUser.kycStatus !== 'VERIFIED') {
+      return {
+        ok: false,
+        error:
+          activeUser.kycStatus === 'PENDING'
+            ? 'Withdrawal blocked: Your KYC verification is still pending admin approval.'
+            : 'KYC verification is required before withdrawing. Complete KYC in Account Info first.',
+      };
+    }
     if (!address.trim() || address.trim().length < 12) {
       return { ok: false, error: 'Enter a valid destination wallet address.' };
     }
@@ -777,6 +984,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, error: `Insufficient ${asset} balance.` };
     }
 
+    const nowTs = Date.now();
     const fee = asset === 'USDT' ? state.settings.withdrawFeeUsdt : 0.0002;
     const req: WithdrawalRequest = {
       id: `WDR-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -790,9 +998,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       createdAt: nowUtc(),
       txid: '',
       status: 'pending',
+      updatedAt: nowTs,
     };
 
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === activeUser.id
@@ -802,6 +1011,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ...u.balances,
                 [asset]: Number(Math.max(0, u.balances[asset] - amount).toFixed(6)),
               },
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -829,6 +1039,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, error: 'Insufficient USDT balance.' };
     }
 
+    const nowTs = Date.now();
     const pos: StakingPosition = {
       id: `STK-${Math.floor(1000 + Math.random() * 9000)}`,
       userId: activeUser.id,
@@ -841,9 +1052,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       durationDays: plan.durationDays,
       startedAt: new Date().toISOString().slice(0, 10),
       status: 'active',
+      updatedAt: nowTs,
     };
 
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === activeUser.id
@@ -853,6 +1065,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ...u.balances,
                 USDT: Number((u.balances.USDT - amountUsdt).toFixed(2)),
               },
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -887,6 +1100,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const baseKey = market.base as keyof UserBalances;
+    const nowTs = Date.now();
 
     if (orderType === 'timed') {
       if (activeUser.balances.USDT < totalUsdt) {
@@ -905,8 +1119,9 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
         yieldPercent,
         createdAt: nowUtc(),
         status: 'open',
+        updatedAt: nowTs,
       };
-      setState((prev) => ({
+      commitSharedChange((prev) => ({
         ...prev,
         users: prev.users.map((u) =>
           u.id === activeUser.id
@@ -916,6 +1131,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   ...u.balances,
                   USDT: Number((u.balances.USDT - totalUsdt).toFixed(2)),
                 },
+                updatedAt: nowTs,
               }
             : u
         ),
@@ -944,9 +1160,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalUsdt,
       createdAt: nowUtc(),
       status: 'filled',
+      updatedAt: nowTs,
     };
 
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) => {
         if (u.id !== activeUser.id) return u;
@@ -959,7 +1176,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (nextBal[baseKey] + (side === 'buy' ? quantity : -quantity)).toFixed(6)
           );
         }
-        return { ...u, balances: nextBal };
+        return { ...u, balances: nextBal, updatedAt: nowTs };
       }),
       trades: [spotOrder, ...prev.trades],
     }));
@@ -970,18 +1187,20 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addRig = (name: string, model: string, hashrateTh: number) => {
     if (!activeUser) return;
+    const nowTs = Date.now();
     const dailyBtc = Number(((hashrateTh / 234) * 0.000185).toFixed(6));
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       rigs: [
         {
-          id: `rig-${Date.now()}`,
+          id: `rig-${nowTs}`,
           userId: activeUser.id,
           name: name.trim(),
           model: model.trim() || `${hashrateTh} TH/s`,
           hashrateTh,
           dailyBtc,
           status: 'online',
+          updatedAt: nowTs,
         },
         ...prev.rigs,
       ],
@@ -990,11 +1209,12 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const toggleRig = (rigId: string) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       rigs: prev.rigs.map((r) =>
         r.id === rigId
-          ? { ...r, status: r.status === 'online' ? 'offline' : 'online' }
+          ? { ...r, status: r.status === 'online' ? 'offline' : 'online', updatedAt: nowTs }
           : r
       ),
     }));
@@ -1002,8 +1222,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Admin actions
   const updateSettings = (patch: Partial<SiteSettings>) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
+      settingsUpdatedAt: nowTs,
       settings: {
         ...prev.settings,
         ...patch,
@@ -1019,7 +1241,8 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     asset: keyof UserBalances,
     delta: number
   ) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === userId
@@ -1029,6 +1252,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ...u.balances,
                 [asset]: Number(Math.max(0, u.balances[asset] + delta).toFixed(6)),
               },
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -1037,15 +1261,19 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateUserMeta: PoolContextValue['updateUserMeta'] = (userId, patch) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === userId ? { ...u, ...patch } : u)),
+      users: prev.users.map((u) =>
+        u.id === userId ? { ...u, ...patch, updatedAt: nowTs } : u
+      ),
     }));
     notify('User profile updated', 'success');
   };
 
   const updateUserFull: PoolContextValue['updateUserFull'] = (userId, patch) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === userId
@@ -1068,6 +1296,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 BNB: Math.max(0, Number(patch.balances.BNB) || 0),
                 SOL: Math.max(0, Number(patch.balances.SOL) || 0),
               },
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -1076,11 +1305,15 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteUser = (userId: string) => {
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.filter((u) => u.id !== userId),
-      activeUserId: prev.activeUserId === userId ? null : prev.activeUserId,
-    }));
+    if (readActiveUid() === userId) writeActiveUid(null);
+    commitSharedChange(
+      (prev) => ({
+        ...prev,
+        users: prev.users.filter((u) => u.id !== userId),
+        activeUserId: prev.activeUserId === userId ? null : prev.activeUserId,
+      }),
+      { deletedUserIds: [userId] }
+    );
     notify('User deleted', 'info');
   };
 
@@ -1090,15 +1323,17 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       notify('Referral code already exists', 'error');
       return;
     }
+    const nowTs = Date.now();
     const newRef: ReferralCode = {
-      id: `ref-${Date.now()}`,
+      id: `ref-${nowTs}`,
       code,
       note: (note || '').trim() || 'Admin Generated USA Invite',
       createdAt: nowUtc(),
       usedCount: 0,
       active: true,
+      updatedAt: nowTs,
     };
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       referralCodes: [newRef, ...prev.referralCodes],
     }));
@@ -1106,19 +1341,23 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const toggleReferralCode = (id: string) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       referralCodes: prev.referralCodes.map((r) =>
-        r.id === id ? { ...r, active: !r.active } : r
+        r.id === id ? { ...r, active: !r.active, updatedAt: nowTs } : r
       ),
     }));
   };
 
   const deleteReferralCode = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      referralCodes: prev.referralCodes.filter((r) => r.id !== id),
-    }));
+    commitSharedChange(
+      (prev) => ({
+        ...prev,
+        referralCodes: prev.referralCodes.filter((r) => r.id !== id),
+      }),
+      { deletedReferralIds: [id] }
+    );
     notify('Referral code deleted', 'info');
   };
 
@@ -1126,6 +1365,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const dep = state.deposits.find((d) => d.id === depositId);
     if (!dep || dep.status !== 'pending') return;
 
+    const nowTs = Date.now();
     const assetPrice =
       dep.asset === 'USDT'
         ? 1
@@ -1139,19 +1379,22 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const noti: NotificationItem | null =
       cashbackUsdt > 0
         ? {
-            id: `noti-${Date.now()}`,
+            id: `noti-${nowTs}`,
             title: `+$${cashbackUsdt} Deposit Cashback Credited`,
             body: `Your deposit ${dep.id} ($${usdValue.toFixed(2)}) qualified for the ${cashbackPct}% cashback bonus (+$${cashbackUsdt} USDT).`,
             targetUserId: dep.userId,
             createdAt: nowUtc(),
             read: false,
+            updatedAt: nowTs,
           }
         : null;
 
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       deposits: prev.deposits.map((d) =>
-        d.id === depositId ? { ...d, status: 'approved', cashbackUsdt } : d
+        d.id === depositId
+          ? { ...d, status: 'approved', cashbackUsdt, updatedAt: nowTs }
+          : d
       ),
       users: prev.users.map((u) => {
         if (u.id !== dep.userId) return u;
@@ -1162,7 +1405,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (cashbackUsdt > 0) {
           nextBalances.USDT = Number((nextBalances.USDT + cashbackUsdt).toFixed(2));
         }
-        return { ...u, balances: nextBalances };
+        return { ...u, balances: nextBalances, updatedAt: nowTs };
       }),
       notifications: noti ? [noti, ...prev.notifications] : prev.notifications,
     }));
@@ -1176,10 +1419,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const rejectDeposit = (depositId: string) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       deposits: prev.deposits.map((d) =>
-        d.id === depositId ? { ...d, status: 'rejected' } : d
+        d.id === depositId ? { ...d, status: 'rejected', updatedAt: nowTs } : d
       ),
     }));
     notify(`Rejected ${depositId}`, 'info');
@@ -1188,11 +1432,12 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const approveWithdrawal = (withdrawalId: string, customTxid?: string) => {
     const wd = state.withdrawals.find((w) => w.id === withdrawalId);
     if (!wd || wd.status !== 'pending') return;
+    const nowTs = Date.now();
     const txid = customTxid?.trim() || randomHex(32).toLowerCase();
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       withdrawals: prev.withdrawals.map((w) =>
-        w.id === withdrawalId ? { ...w, status: 'paid', txid } : w
+        w.id === withdrawalId ? { ...w, status: 'paid', txid, updatedAt: nowTs } : w
       ),
     }));
     notify(`Paid withdrawal ${wd.id}`, 'success');
@@ -1201,10 +1446,11 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const rejectWithdrawal = (withdrawalId: string) => {
     const wd = state.withdrawals.find((w) => w.id === withdrawalId);
     if (!wd || wd.status !== 'pending') return;
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
       withdrawals: prev.withdrawals.map((w) =>
-        w.id === withdrawalId ? { ...w, status: 'rejected' } : w
+        w.id === withdrawalId ? { ...w, status: 'rejected', updatedAt: nowTs } : w
       ),
       users: prev.users.map((u) =>
         u.id === wd.userId
@@ -1214,6 +1460,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ...u.balances,
                 [wd.asset]: Number((u.balances[wd.asset] + wd.amount).toFixed(6)),
               },
+              updatedAt: nowTs,
             }
           : u
       ),
@@ -1224,6 +1471,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const settleTradeOrder = (orderId: string, outcome: 'won' | 'lost' | 'filled') => {
     const ord = state.trades.find((t) => t.id === orderId);
     if (!ord || ord.status !== 'open') return;
+    const nowTs = Date.now();
     const profit =
       outcome === 'won'
         ? Number((ord.totalUsdt * ((ord.yieldPercent || 30) / 100)).toFixed(2))
@@ -1235,10 +1483,12 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? ord.totalUsdt
         : 0;
 
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       trades: prev.trades.map((t) =>
-        t.id === orderId ? { ...t, status: outcome, profitUsdt: profit } : t
+        t.id === orderId
+          ? { ...t, status: outcome, profitUsdt: profit, updatedAt: nowTs }
+          : t
       ),
       users:
         creditBack > 0
@@ -1250,6 +1500,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
                       ...u.balances,
                       USDT: Number((u.balances.USDT + creditBack).toFixed(2)),
                     },
+                    updatedAt: nowTs,
                   }
                 : u
             )
@@ -1259,34 +1510,44 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const editTradeOrder: PoolContextValue['editTradeOrder'] = (orderId, patch) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
-      trades: prev.trades.map((t) => (t.id === orderId ? { ...t, ...patch } : t)),
+      trades: prev.trades.map((t) =>
+        t.id === orderId ? { ...t, ...patch, updatedAt: nowTs } : t
+      ),
     }));
     notify(`Updated order ${orderId}`, 'success');
   };
 
   const createPlan = (plan: Omit<StakingPlan, 'id'>) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
-      plans: [...prev.plans, { ...plan, id: `plan-${Date.now()}` }],
+      plans: [...prev.plans, { ...plan, id: `plan-${nowTs}`, updatedAt: nowTs }],
     }));
     notify('Plan created', 'success');
   };
 
   const updatePlan = (id: string, patch: Partial<StakingPlan>) => {
-    setState((prev) => ({
+    const nowTs = Date.now();
+    commitSharedChange((prev) => ({
       ...prev,
-      plans: prev.plans.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+      plans: prev.plans.map((p) =>
+        p.id === id ? { ...p, ...patch, updatedAt: nowTs } : p
+      ),
     }));
     notify('Plan updated', 'success');
   };
 
   const deletePlan = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      plans: prev.plans.filter((p) => p.id !== id),
-    }));
+    commitSharedChange(
+      (prev) => ({
+        ...prev,
+        plans: prev.plans.filter((p) => p.id !== id),
+      }),
+      { deletedPlanIds: [id] }
+    );
     notify('Plan deleted', 'info');
   };
 
@@ -1301,17 +1562,19 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendNotification = (title: string, body: string, targetUserId?: string) => {
+    const nowTs = Date.now();
     const cleanTarget = targetUserId && targetUserId !== 'all' ? targetUserId : undefined;
-    setState((prev) => ({
+    commitSharedChange((prev) => ({
       ...prev,
       notifications: [
         {
-          id: `noti-${Date.now()}`,
+          id: `noti-${nowTs}`,
           title: title.trim(),
           body: body.trim(),
           targetUserId: cleanTarget,
           createdAt: nowUtc(),
           read: false,
+          updatedAt: nowTs,
         },
         ...prev.notifications,
       ],
@@ -1328,7 +1591,7 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!parsed.settings || !Array.isArray(parsed.markets)) {
         return { ok: false, error: 'Invalid backup JSON.' };
       }
-      setState(parsed);
+      commitSharedChange(() => parsed, { replaceAll: true });
       notify('Database restored', 'success');
       return { ok: true };
     } catch {
@@ -1337,7 +1600,10 @@ export const PoolProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const resetAllData = () => {
-    setState(INITIAL_POOL_STATE);
+    writeActiveUid(null);
+    commitSharedChange(() => ({ ...INITIAL_POOL_STATE, activeUserId: null }), {
+      replaceAll: true,
+    });
     localStorage.removeItem(STORAGE_KEY);
     notify('Reset to factory defaults', 'info');
   };

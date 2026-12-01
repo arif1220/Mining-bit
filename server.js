@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mergeSharedState, readSharedState } from './sharedStateStore.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,9 +11,25 @@ const indexFile = path.join(distDir, 'index.html');
 
 const app = express();
 app.disable('x-powered-by');
+app.use(express.json({ limit: '12mb' }));
 
 app.get('/health', (_req, res) => {
   res.status(200).json({ ok: true });
+});
+
+app.get('/api/pool-state', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({ ok: true, data: readSharedState() });
+});
+
+app.post('/api/pool-state', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const next = mergeSharedState(req.body || {});
+    res.status(200).json({ ok: true, data: next });
+  } catch {
+    res.status(400).json({ ok: false, error: 'Invalid sync payload' });
+  }
 });
 
 if (fs.existsSync(distDir)) {
